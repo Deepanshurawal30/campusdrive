@@ -1,0 +1,41 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "services": {
+    "campusdrive-api": {
+      "root": "backend",
+      "framework": "express",
+      "entrypoint": "src/server.js",
+      "buildCommand": "npm install"
+    },
+    "frontend": {
+      "root": "frontend",
+      "framework": "vite"
+    }
+  },
+  "rewrites": [
+    {
+      "source": "/health",
+      "destination": {
+        "service": "campusdrive-api"
+      }
+    },
+    {
+      "source": "/api/(.*)",
+      "destination": {
+        "service": "campusdrive-api"
+      }
+    },
+    {
+      "source": "/s/(.*)",
+      "destination": {
+        "service": "campusdrive-api"
+      }
+    },
+    {
+      "source": "/(.*)",
+      "destination": {
+        "service": "frontend"
+      }
+    }
+  ]
+}

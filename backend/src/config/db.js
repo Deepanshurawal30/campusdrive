@@ -1,12 +1,25 @@
 import mongoose from 'mongoose';
 
+let cachedPromise = null;
+
 export async function connectDB() {
-  const uri = process.env.MONGODB_URI;
-  if (!uri) {
-    throw new Error('MONGODB_URI environment variable is required');
+  if (mongoose.connection.readyState === 1) {
+    return mongoose.connection;
   }
-  await mongoose.connect(uri, {
-    dbName: process.env.MONGODB_DB_NAME || 'campusdrive',
-  });
-  console.log('Connected to MongoDB Atlas');
+  if (!cachedPromise) {
+    const uri = process.env.MONGODB_URI;
+    if (!uri) {
+      throw new Error('MONGODB_URI environment variable is required');
+    }
+    cachedPromise = mongoose.connect(uri, {
+      dbName: process.env.MONGODB_DB_NAME || 'campusdrive',
+    }).then((m) => {
+      console.log('Connected to MongoDB Atlas');
+      return m.connection;
+    }).catch((err) => {
+      cachedPromise = null;
+      throw err;
+    });
+  }
+  return cachedPromise;
 }

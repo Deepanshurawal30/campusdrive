@@ -45,7 +45,7 @@ export function createApp() {
   });
   app.use('/api', apiLimiter);
 
-  // Mandatory /health endpoint
+  // Mandatory /health endpoint (works without waiting for DB)
   app.get('/health', (_req, res) => {
     res.json({
       roll_no: APP_META.ROLL_NO,
@@ -63,6 +63,18 @@ export function createApp() {
     });
   });
 
+  // Ensure MongoDB is connected on serverless cold starts
+  if (process.env.NODE_ENV !== 'test') {
+    app.use(async (_req, res, next) => {
+      try {
+        await connectDB();
+        next();
+      } catch (err) {
+        res.status(500).json({ error: `Database connection failed: ${err.message}` });
+      }
+    });
+  }
+
   app.use('/api/auth', authRoutes);
   app.use('/api/tenants', tenantRoutes);
   app.use('/api/files', fileRoutes);
@@ -75,12 +87,14 @@ export function createApp() {
   return app;
 }
 
+const app = createApp();
+export default app;
+
 const PORT = process.env.PORT || 5000;
 
-if (process.env.NODE_ENV !== 'test') {
+if (!process.env.VERCEL && process.env.NODE_ENV !== 'test') {
   connectDB()
     .then(() => {
-      const app = createApp();
       app.listen(PORT, () => {
         console.log(`CampusDrive API listening on port ${PORT}`);
       });
