@@ -1,86 +1,106 @@
-const express = require('express');
-const config = require('../config');
-const db = require('../db');
-const { requireAuth, requireSameTenantParam } = require('../middleware/auth');
+import { Router } from 'express';
+import { Tenant } from '../models/Tenant.js';
+import { FileModel } from '../models/File.js';
+import { ActivityLog } from '../models/ActivityLog.js';
+import { User } from '../models/User.js';
+import { requireAuth } from '../middleware/auth.js';
+import { SYSTEM_PARAMS } from '../config/systemParams.js';
 
-const router = express.Router();
+const router = Router();
 
-// GET /api/tenants/:id/usage - Used and remaining space for caller's tenant
-router.get('/:id/usage', requireAuth, requireSameTenantParam('id'), async (req, res, next) => {
+function assertTenantAccess(req, res) {
+  if (req.user.tenantId !== req.params.id) {
+    res.status(403).json({ error: 'Forbidden: cross-tenant access is denied' });
+    return false;
+  }
+  return true;
+}
+
+router.get('/:id/usage', requireAuth, async (req, res) => {
   try {
-    const tenantId = req.user.tenantId;
-    const usedBytes = await db.getTenantUsedBytes(tenantId);
-    const quotaBytes = config.quotaPerTenantBytes;
+    if (!assertTenantAccess(req, res)) return;
+
+    const tenant = await Tenant.findById(req.params.id).lean();
+    if (!tenant) {
+      return res.status(404).json({ error: 'Tenant not found' });
+    }
+
+    const files = await FileModel.find({ tenantId: tenant._id }).select('versions').lean();
+    let logicalTotalBytes = 0;
+    let totalVersions = 0;
+    for (const f of files) {
+      for (const v of f.versions) {
+        logicalTotalBytes += v.sizeBytes;
+        totalVersions += 1;
+      }
+    }
+
+    const quotaBytes = SYSTEM_PARAMS.QUOTA_PER_TENANT_BYTES;
+    const usedBytes = tenant.usedBytes;
     const remainingBytes = Math.max(0, quotaBytes - usedBytes);
+    const deduplicatedSavedBytes = Math.max(0, logicalTotalBytes - usedBytes);
 
-    const countsRes = await db.query(
-      `SELECT
-         (SELECT COUNT(*)::INT FROM files WHERE tenant_id = $1) AS file_count,
-         (SELECT COUNT(*)::INT FROM file_versions WHERE tenant_id = $1) AS version_count,
-         (SELECT COALESCE(SUM(size_bytes), 0)::BIGINT FROM file_versions WHERE tenant_id = $1) AS logical_bytes`,
-      [tenantId]
-    );
-    const logicalBytes = Number(countsRes.rows[0].logical_bytes);
-    const savedByDedupBytes = Math.max(0, logicalBytes - usedBytes);
+    const recentUsageEvents = await ActivityLog.find({ tenantId: tenant._id })
+      .sort({ createdAt: 1 })
+      .limit(30)
+      .select('action usedBytesAfter createdAt fileName')
+      .lean();
 
     return res.json({
-      tenantId,
+      tenantId: tenant._id.toString(),
+      name: tenant.name,
+      inviteCode: tenant.inviteCode,
       quotaBytes,
-      quotaMb: config.quotaPerTenantMb,
       usedBytes,
-      usedMb: Number((usedBytes / (1024 * 1024)).toFixed(2)),
       remainingBytes,
-      remainingMb: Number((remainingBytes / (1024 * 1024)).toFixed(2)),
+      quotaMB: Number((quotaBytes / (1024 * 1024)).toFixed(2)),
+      usedMB: Number((usedBytes / (1024 * 1024)).toFixed(2)),
+      remainingMB: Number((remainingBytes / (1024 * 1024)).toFixed(2)),
       percentUsed: Number(((usedBytes / quotaBytes) * 100).toFixed(1)),
-      fileCount: countsRes.rows[0].file_count,
-      versionCount: countsRes.rows[0].version_count,
-      logicalBytes,
-      savedByDedupBytes,
-    });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-// GET /api/tenants/:id/activity - Tenant activity log
-router.get('/:id/activity', requireAuth, requireSameTenantParam('id'), async (req, res, next) => {
-  try {
-    const { rows } = await db.query(
-      `SELECT id, user_email, action, file_name, details, created_at
-       FROM activity_logs
-       WHERE tenant_id = $1
-       ORDER BY created_at DESC
-       LIMIT 100`,
-      [req.user.tenantId]
-    );
-    return res.json({ logs: rows });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-// GET /api/tenants/:id/usage-history - Time-series snapshots for usage chart bonus
-router.get('/:id/usage-history', requireAuth, requireSameTenantParam('id'), async (req, res, next) => {
-  try {
-    const { rows } = await db.query(
-      `SELECT used_bytes, recorded_at
-       FROM usage_snapshots
-       WHERE tenant_id = $1
-       ORDER BY recorded_at ASC
-       LIMIT 50`,
-      [req.user.tenantId]
-    );
-    return res.json({
-      quotaBytes: config.quotaPerTenantBytes,
-      snapshots: rows.map((r) => ({
-        usedBytes: Number(r.used_bytes),
-        usedMb: Number((Number(r.used_bytes) / (1024 * 1024)).toFixed(2)),
-        recordedAt: r.recorded_at,
+      fileCount: files.length,
+      totalVersions,
+      deduplicatedSavedBytes,
+      usageHistory: recentUsageEvents.map((e) => ({
+        time: e.createdAt,
+        usedBytes: e.usedBytesAfter,
+        usedMB: Number((e.usedBytesAfter / (1024 * 1024)).toFixed(3)),
+        action: e.action,
+        fileName: e.fileName,
       })),
     });
   } catch (err) {
-    return next(err);
+    return res.status(500).json({ error: err.message || 'Failed to load usage' });
   }
 });
 
-module.exports = router;
+router.get('/:id/activity', requireAuth, async (req, res) => {
+  try {
+    if (!assertTenantAccess(req, res)) return;
+
+    const logs = await ActivityLog.find({ tenantId: req.params.id })
+      .sort({ createdAt: -1 })
+      .limit(100)
+      .lean();
+
+    return res.json({ logs });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Failed to load activity log' });
+  }
+});
+
+router.get('/:id/members', requireAuth, async (req, res) => {
+  try {
+    if (!assertTenantAccess(req, res)) return;
+
+    const members = await User.find({ tenantId: req.params.id })
+      .select('name email role createdAt')
+      .sort({ createdAt: 1 })
+      .lean();
+
+    return res.json({ members });
+  } catch (err) {
+    return res.status(500).json({ error: err.message || 'Failed to load members' });
+  }
+});
+
+export default router;

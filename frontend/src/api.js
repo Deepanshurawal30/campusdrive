@@ -1,4 +1,4 @@
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8000').replace(/\/$/, '');
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000').replace(/\/$/, '');
 
 export function getToken() {
   return localStorage.getItem('cd_token');
@@ -9,54 +9,62 @@ export function setToken(token) {
   else localStorage.removeItem('cd_token');
 }
 
-export async function apiRequest(path, options = {}) {
+async function request(path, options = {}) {
   const token = getToken();
   const headers = { ...(options.headers || {}) };
   if (token) headers.Authorization = `Bearer ${token}`;
-  if (!(options.body instanceof FormData) && options.body && !headers['Content-Type']) {
+  if (!(options.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
 
-  const res = await fetch(`${API_BASE}${path}`, {
-    ...options,
-    headers,
-    body:
-      options.body instanceof FormData
-        ? options.body
-        : options.body
-        ? JSON.stringify(options.body)
-        : undefined,
-  });
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
+  const contentType = res.headers.get('content-type') || '';
+  const data = contentType.includes('application/json') ? await res.json() : await res.text();
 
   if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const errData = await res.json();
-      if (errData.error) message = errData.error;
-    } catch {
-      // ignore parse failure
-    }
-    const err = new Error(message);
-    err.status = res.status;
-    throw err;
+    const message = typeof data === 'object' && data?.error ? data.error : `Request failed (${res.status})`;
+    throw new Error(message);
   }
-
-  const contentType = res.headers.get('content-type') || '';
-  if (contentType.includes('application/json')) return res.json();
-  return res;
+  return data;
 }
 
-export async function downloadWithAuth(path, filename) {
-  const res = await apiRequest(path, { method: 'GET' });
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  URL.revokeObjectURL(url);
-}
-
-export { API_BASE };
+export const api = {
+  baseUrl: API_BASE,
+  getConfig: () => request('/api/config'),
+  registerTenant: (payload) =>
+    request('/api/auth/register-tenant', { method: 'POST', body: JSON.stringify(payload) }),
+  joinTenant: (payload) =>
+    request('/api/auth/join-tenant', { method: 'POST', body: JSON.stringify(payload) }),
+  login: (payload) =>
+    request('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  me: () => request('/api/auth/me'),
+  getUsage: (tenantId) => request(`/api/tenants/${tenantId}/usage`),
+  getActivity: (tenantId) => request(`/api/tenants/${tenantId}/activity`),
+  listFiles: () => request('/api/files'),
+  uploadFile: (file) => {
+    const form = new FormData();
+    form.append('file', file);
+    return request('/api/files', { method: 'POST', body: form });
+  },
+  restoreVersion: (fileId, versionNumber) =>
+    request(`/api/files/${fileId}/restore`, {
+      method: 'POST',
+      body: JSON.stringify({ versionNumber }),
+    }),
+  createShareLink: (fileId) => request(`/api/files/${fileId}/share`, { method: 'POST' }),
+  deleteFile: (fileId) => request(`/api/files/${fileId}`, { method: 'DELETE' }),
+  fetchFileBlob: async (fileId, { version, preview } = {}) => {
+    const params = new URLSearchParams();
+    if (version) params.set('version', String(version));
+    if (preview) params.set('preview', '1');
+    const qs = params.toString() ? `?${params.toString()}` : '';
+    const res = await fetch(`${API_BASE}/api/files/${fileId}/download${qs}`, {
+      headers: { Authorization: `Bearer ${getToken()}` },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || `Download failed (${res.status})`);
+    }
+    return res.blob();
+  },
+};

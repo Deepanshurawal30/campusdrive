@@ -1,73 +1,92 @@
-require('dotenv').config();
-const { execSync } = require('child_process');
-const express = require('express');
-const cors = require('cors');
-const config = require('./config');
+import 'dotenv/config';
+import express from 'express';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import { execSync } from 'child_process';
+import { connectDB } from './config/db.js';
+import { APP_META, SYSTEM_PARAMS } from './config/systemParams.js';
+import authRoutes from './routes/auth.js';
+import tenantRoutes from './routes/tenants.js';
+import fileRoutes from './routes/files.js';
+import shareRoutes from './routes/share.js';
 
-const authRoutes = require('./routes/auth');
-const fileRoutes = require('./routes/files');
-const tenantRoutes = require('./routes/tenants');
-const shareRoutes = require('./routes/share');
-
-const app = express();
-
-function getCommitSha() {
-  const envCommit = process.env.RENDER_GIT_COMMIT || process.env.GIT_COMMIT;
-  if (envCommit) return envCommit.slice(0, 7);
+function resolveCommitSha() {
+  if (process.env.RENDER_GIT_COMMIT) return process.env.RENDER_GIT_COMMIT.slice(0, 7);
+  if (process.env.VERCEL_GIT_COMMIT_SHA) return process.env.VERCEL_GIT_COMMIT_SHA.slice(0, 7);
+  if (process.env.GIT_COMMIT && process.env.GIT_COMMIT !== 'local') return process.env.GIT_COMMIT.slice(0, 7);
   try {
-    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] })
-      .toString()
-      .trim();
+    return execSync('git rev-parse --short HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
   } catch {
     return 'local';
   }
 }
 
-app.use(
-  cors({
-    origin: config.corsAllowedOrigin === '*' ? true : config.corsAllowedOrigin,
-    credentials: true,
-  })
-);
-app.use(express.json());
+const COMMIT_SHA = resolveCommitSha();
 
-// Mandatory hackathon health endpoint
-app.get('/health', (_req, res) => {
-  res.json({
-    roll_no: config.rollNo,
-    problem: config.problem,
-    commit: getCommitSha(),
+export function createApp() {
+  const app = express();
+  app.set('trust proxy', 1);
+
+  app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+  app.use(
+    cors({
+      origin: process.env.FRONTEND_URL ? process.env.FRONTEND_URL.split(',') : '*',
+      credentials: true,
+    })
+  );
+  app.use(express.json());
+
+  const apiLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 300,
+    standardHeaders: true,
+    legacyHeaders: false,
   });
-});
+  app.use('/api', apiLimiter);
 
-// Public metadata endpoint so UI always reflects single config file
-app.get('/api/config', (_req, res) => {
-  res.json({
-    projectName: config.projectName,
-    quotaPerTenantMb: config.quotaPerTenantMb,
-    quotaPerTenantBytes: config.quotaPerTenantBytes,
-    shareLinkExpiryMinutes: config.shareLinkExpiryMinutes,
-    maxVersionsKept: config.maxVersionsKept,
-    allowedExtensions: config.allowedExtensions,
-  });
-});
-
-app.use('/api/auth', authRoutes);
-app.use('/api/files', fileRoutes);
-app.use('/api/tenants', tenantRoutes);
-app.use('/s', shareRoutes);
-
-// Central error handler
-app.use((err, _req, res, _next) => {
-  console.error('[CampusDrive Error]', err.message);
-  if (err.code === 'LIMIT_FILE_SIZE') {
-    return res.status(413).json({
-      error: `File exceeds the maximum tenant quota of ${config.quotaPerTenantMb} MB.`,
+  // Mandatory /health endpoint
+  app.get('/health', (_req, res) => {
+    res.json({
+      roll_no: APP_META.ROLL_NO,
+      problem: APP_META.PROBLEM,
+      commit: COMMIT_SHA,
     });
-  }
-  return res.status(500).json({ error: err.message || 'Internal server error' });
-});
+  });
 
-app.listen(config.port, () => {
-  console.log(`${config.projectName} API listening on port ${config.port} (problem ${config.problem})`);
-});
+  app.get('/api/config', (_req, res) => {
+    res.json({
+      quotaMB: SYSTEM_PARAMS.QUOTA_PER_TENANT_MB,
+      shareLinkExpiryMinutes: SYSTEM_PARAMS.SHARE_LINK_EXPIRY_MINUTES,
+      versionsKept: SYSTEM_PARAMS.VERSIONS_KEPT,
+      allowedExtensions: SYSTEM_PARAMS.ALLOWED_EXTENSIONS,
+    });
+  });
+
+  app.use('/api/auth', authRoutes);
+  app.use('/api/tenants', tenantRoutes);
+  app.use('/api/files', fileRoutes);
+  app.use('/s', shareRoutes);
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: 'Endpoint not found' });
+  });
+
+  return app;
+}
+
+const PORT = process.env.PORT || 5000;
+
+if (process.env.NODE_ENV !== 'test') {
+  connectDB()
+    .then(() => {
+      const app = createApp();
+      app.listen(PORT, () => {
+        console.log(`CampusDrive API listening on port ${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error('Startup failed:', err);
+      process.exit(1);
+    });
+}

@@ -1,8 +1,22 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { apiRequest, downloadWithAuth, getToken, setToken } from './api';
+import React, { useEffect, useState, useCallback } from 'react';
+import {
+  Cloud,
+  Upload,
+  Download,
+  Share2,
+  History,
+  Trash2,
+  Eye,
+  Copy,
+  LogOut,
+  ShieldCheck,
+  HardDrive,
+  Activity,
+  X,
+  RotateCcw,
+} from 'lucide-react';
+import { api, getToken, setToken } from './api.js';
 import UsageChart from './components/UsageChart.jsx';
-import PreviewModal from './components/PreviewModal.jsx';
-import VersionsModal from './components/VersionsModal.jsx';
 
 function formatBytes(bytes) {
   if (!bytes) return '0 B';
@@ -11,553 +25,667 @@ function formatBytes(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function AuthView({ onAuth }) {
-  const [mode, setMode] = useState('login');
-  const [tenantName, setTenantName] = useState('');
-  const [inviteCode, setInviteCode] = useState('');
-  const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-
-  async function handleSubmit(e) {
-    e.preventDefault();
-    setError('');
-    setLoading(true);
-    try {
-      let res;
-      if (mode === 'login') {
-        res = await apiRequest('/api/auth/login', {
-          method: 'POST',
-          body: { email, password },
-        });
-      } else if (mode === 'signup') {
-        res = await apiRequest('/api/auth/signup', {
-          method: 'POST',
-          body: { tenantName, name, email, password },
-        });
-      } else {
-        res = await apiRequest('/api/auth/join', {
-          method: 'POST',
-          body: { inviteCode, name, email, password },
-        });
-      }
-      setToken(res.token);
-      onAuth(res.user);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <div className="auth-wrap">
-      <div className="auth-card">
-        <h1>CampusDrive</h1>
-        <p className="muted">Multi-tenant SaaS file vault · ABES Engineering College</p>
-
-        <div className="auth-tabs">
-          <button type="button" className={`auth-tab ${mode === 'login' ? 'active' : ''}`} onClick={() => setMode('login')}>
-            Login
-          </button>
-          <button type="button" className={`auth-tab ${mode === 'signup' ? 'active' : ''}`} onClick={() => setMode('signup')}>
-            New Tenant
-          </button>
-          <button type="button" className={`auth-tab ${mode === 'join' ? 'active' : ''}`} onClick={() => setMode('join')}>
-            Join Code
-          </button>
-        </div>
-
-        {error && (
-          <div className="alert alert-error">
-            <span>{error}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit}>
-          {mode === 'signup' && (
-            <div className="form-group">
-              <label>Club / Department Name (Tenant)</label>
-              <input
-                className="input"
-                placeholder="e.g., Robotics Club"
-                value={tenantName}
-                onChange={(e) => setTenantName(e.target.value)}
-                required
-              />
-            </div>
-          )}
-          {mode === 'join' && (
-            <div className="form-group">
-              <label>Tenant Invite Code</label>
-              <input
-                className="input"
-                placeholder="e.g., A1B2C3D4"
-                value={inviteCode}
-                onChange={(e) => setInviteCode(e.target.value)}
-                required
-              />
-            </div>
-          )}
-          {mode !== 'login' && (
-            <div className="form-group">
-              <label>Full Name</label>
-              <input
-                className="input"
-                placeholder="Deepanshu Rawal"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-              />
-            </div>
-          )}
-          <div className="form-group">
-            <label>Email</label>
-            <input
-              className="input"
-              type="email"
-              placeholder="student@abes.ac.in"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              required
-            />
-          </div>
-          <div className="form-group">
-            <label>Password</label>
-            <input
-              className="input"
-              type="password"
-              placeholder="Minimum 6 characters"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-            />
-          </div>
-          <button type="submit" className="btn btn-primary btn-block" disabled={loading}>
-            {loading
-              ? 'Please wait…'
-              : mode === 'login'
-              ? 'Sign In'
-              : mode === 'signup'
-              ? 'Create Tenant & Continue'
-              : 'Join Tenant'}
-          </button>
-        </form>
-      </div>
-    </div>
-  );
+function formatDate(iso) {
+  return new Date(iso).toLocaleString();
 }
 
 export default function App() {
-  const [user, setUser] = useState(null);
-  const [booting, setBooting] = useState(true);
-  const [tab, setTab] = useState('files');
+  const [session, setSession] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [authMode, setAuthMode] = useState('login');
+  const [form, setForm] = useState({
+    tenantName: '',
+    inviteCode: '',
+    name: '',
+    email: '',
+    password: '',
+  });
+
   const [files, setFiles] = useState([]);
   const [usage, setUsage] = useState(null);
   const [logs, setLogs] = useState([]);
-  const [history, setHistory] = useState({ snapshots: [], quotaBytes: 15728640 });
+  const [config, setConfig] = useState({
+    quotaMB: 15,
+    shareLinkExpiryMinutes: 10,
+    versionsKept: 3,
+    allowedExtensions: ['pdf', 'png', 'jpg', 'docx'],
+  });
+
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const [uploading, setUploading] = useState(false);
-  const [notice, setNotice] = useState(null); // { type: 'error' | 'success', text }
-  const [preview, setPreview] = useState(null);
-  const [versionsData, setVersionsData] = useState(null);
-  const [shareModal, setShareModal] = useState(null);
-  const fileInputRef = useRef(null);
 
-  async function refreshAll(currentUser) {
-    const u = currentUser || user;
-    if (!u) return;
-    const [filesRes, usageRes, actRes, histRes] = await Promise.all([
-      apiRequest('/api/files'),
-      apiRequest(`/api/tenants/${u.tenantId}/usage`),
-      apiRequest(`/api/tenants/${u.tenantId}/activity`),
-      apiRequest(`/api/tenants/${u.tenantId}/usage-history`),
+  const [versionModalFile, setVersionModalFile] = useState(null);
+  const [shareResult, setShareResult] = useState(null);
+  const [previewData, setPreviewData] = useState(null);
+
+  const loadWorkspace = useCallback(async (tenantId) => {
+    const [filesRes, usageRes, activityRes] = await Promise.all([
+      api.listFiles(),
+      api.getUsage(tenantId),
+      api.getActivity(tenantId),
     ]);
-    setFiles(filesRes.files);
+    setFiles(filesRes.files || []);
     setUsage(usageRes);
-    setLogs(actRes.logs);
-    setHistory(histRes);
-  }
-
-  useEffect(() => {
-    async function init() {
-      if (!getToken()) {
-        setBooting(false);
-        return;
-      }
-      try {
-        const me = await apiRequest('/api/auth/me');
-        setUser(me);
-        await refreshAll(me);
-      } catch {
-        setToken(null);
-      } finally {
-        setBooting(false);
-      }
-    }
-    init();
+    setLogs(activityRes.logs || []);
   }, []);
 
-  function logout() {
+  useEffect(() => {
+    api.getConfig().then(setConfig).catch(() => {});
+    const token = getToken();
+    if (!token) {
+      setLoading(false);
+      return;
+    }
+    api
+      .me()
+      .then(async (data) => {
+        setSession(data);
+        await loadWorkspace(data.tenant.id);
+      })
+      .catch(() => {
+        setToken(null);
+      })
+      .finally(() => setLoading(false));
+  }, [loadWorkspace]);
+
+  async function handleAuthSubmit(e) {
+    e.preventDefault();
+    setError('');
+    setNotice('');
+    try {
+      let data;
+      if (authMode === 'register') {
+        data = await api.registerTenant({
+          tenantName: form.tenantName,
+          name: form.name,
+          email: form.email,
+          password: form.password,
+        });
+      } else if (authMode === 'join') {
+        data = await api.joinTenant({
+          inviteCode: form.inviteCode,
+          name: form.name,
+          email: form.email,
+          password: form.password,
+        });
+      } else {
+        data = await api.login({
+          email: form.email,
+          password: form.password,
+        });
+      }
+      setToken(data.token);
+      setSession({ user: data.user, tenant: data.tenant });
+      await loadWorkspace(data.tenant.id);
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  function handleLogout() {
     setToken(null);
-    setUser(null);
+    setSession(null);
     setFiles([]);
     setUsage(null);
     setLogs([]);
-    setNotice(null);
+    setError('');
+    setNotice('');
   }
 
-  async function handleAuth(authedUser) {
-    setUser(authedUser);
-    try {
-      await refreshAll(authedUser);
-    } catch (err) {
-      setNotice({ type: 'error', text: err.message });
-    }
-  }
-
-  async function handleUpload(e) {
-    const file = e.target.files?.[0];
+  async function handleFileUpload(file) {
     if (!file) return;
+    setError('');
+    setNotice('');
     setUploading(true);
-    setNotice(null);
     try {
-      const formData = new FormData();
-      formData.append('file', file);
-      const res = await apiRequest('/api/files', { method: 'POST', body: formData });
-      const msg = res.deduplicated
-        ? `Uploaded "${res.name}" v${res.version} — deduplicated (0 extra bytes used!).`
-        : `Uploaded "${res.name}" v${res.version} (${formatBytes(res.sizeBytes)}).`;
-      setNotice({ type: 'success', text: msg });
-      await refreshAll();
+      const res = await api.uploadFile(file);
+      setNotice(
+        res.deduplicated
+          ? `Uploaded "${res.file.name}" v${res.file.currentVersionNumber} (Deduplicated: stored once, counted once).`
+          : `Uploaded "${res.file.name}" v${res.file.currentVersionNumber} to cloud object storage.`
+      );
+      await loadWorkspace(session.tenant.id);
     } catch (err) {
-      setNotice({ type: 'error', text: err.message });
+      setError(err.message);
     } finally {
       setUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   }
 
-  async function handleDelete(file) {
-    if (!window.confirm(`Delete "${file.name}" and all its versions?`)) return;
-    setNotice(null);
+  async function handleDownload(file, versionNumber) {
+    setError('');
     try {
-      await apiRequest(`/api/files/${file.id}`, { method: 'DELETE' });
-      setNotice({ type: 'success', text: `Deleted "${file.name}" and freed storage space.` });
-      await refreshAll();
+      const blob = await api.fetchFileBlob(file._id, { version: versionNumber });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = file.name;
+      a.click();
+      URL.revokeObjectURL(url);
+      await loadWorkspace(session.tenant.id);
     } catch (err) {
-      setNotice({ type: 'error', text: err.message });
+      setError(err.message);
     }
   }
 
   async function handlePreview(file) {
-    setNotice(null);
+    setError('');
     try {
-      const data = await apiRequest(`/api/files/${file.id}/preview`);
-      setPreview(data);
+      const blob = await api.fetchFileBlob(file._id, { preview: true });
+      const url = URL.createObjectURL(blob);
+      setPreviewData({ file, url });
     } catch (err) {
-      setNotice({ type: 'error', text: err.message });
+      setError(err.message);
     }
   }
 
-  async function handleOpenVersions(file) {
-    setNotice(null);
-    try {
-      const data = await apiRequest(`/api/files/${file.id}/versions`);
-      setVersionsData(data);
-    } catch (err) {
-      setNotice({ type: 'error', text: err.message });
-    }
-  }
-
-  async function handleRestoreVersion(fileId, versionNumber) {
-    try {
-      const res = await apiRequest(`/api/files/${fileId}/restore/${versionNumber}`, { method: 'POST' });
-      setNotice({ type: 'success', text: res.message });
-      setVersionsData(null);
-      await refreshAll();
-    } catch (err) {
-      setNotice({ type: 'error', text: err.message });
-    }
+  function closePreview() {
+    if (previewData?.url) URL.revokeObjectURL(previewData.url);
+    setPreviewData(null);
   }
 
   async function handleShare(file) {
-    setNotice(null);
+    setError('');
     try {
-      const data = await apiRequest(`/api/files/${file.id}/share`, { method: 'POST' });
-      setShareModal({ name: file.name, ...data });
-      await refreshAll();
+      const res = await api.createShareLink(file._id);
+      setShareResult({ fileName: file.name, ...res });
+      await loadWorkspace(session.tenant.id);
     } catch (err) {
-      setNotice({ type: 'error', text: err.message });
+      setError(err.message);
     }
   }
 
-  async function handleDownload(file) {
+  async function handleRestore(fileId, versionNumber) {
+    setError('');
+    setNotice('');
     try {
-      await downloadWithAuth(`/api/files/${file.id}/download`, file.name);
-      await refreshAll();
+      const res = await api.restoreVersion(fileId, versionNumber);
+      setVersionModalFile(res.file);
+      setNotice(`Restored version v${versionNumber} as v${res.file.currentVersionNumber}.`);
+      await loadWorkspace(session.tenant.id);
     } catch (err) {
-      setNotice({ type: 'error', text: err.message });
+      setError(err.message);
     }
   }
 
-  async function handleDownloadVersion(fileId, versionNumber, fileName) {
+  async function handleDelete(file) {
+    setError('');
+    setNotice('');
     try {
-      await downloadWithAuth(`/api/files/${fileId}/download?version=${versionNumber}`, `v${versionNumber}_${fileName}`);
-      await refreshAll();
+      await api.deleteFile(file._id);
+      setNotice(`Deleted "${file.name}" and freed quota immediately.`);
+      await loadWorkspace(session.tenant.id);
     } catch (err) {
-      setNotice({ type: 'error', text: err.message });
+      setError(err.message);
     }
   }
 
-  function copyText(text, label) {
-    navigator.clipboard.writeText(text);
-    setNotice({ type: 'success', text: `${label} copied to clipboard.` });
-  }
-
-  if (booting) {
+  if (loading) {
     return (
-      <div className="auth-wrap">
-        <p className="muted">Loading CampusDrive…</p>
+      <div className="container" style={{ textAlign: 'center', paddingTop: 80 }}>
+        Loading CampusDrive...
       </div>
     );
   }
 
-  if (!user) return <AuthView onAuth={handleAuth} />;
+  if (!session) {
+    return (
+      <div className="container" style={{ maxWidth: 480, paddingTop: 48 }}>
+        <div style={{ textAlign: 'center', marginBottom: 24 }}>
+          <div className="badge" style={{ marginBottom: 10 }}>
+            <Cloud size={14} /> ABES Engineering College · Problem 3
+          </div>
+          <h1 style={{ margin: '0 0 6px', fontSize: 30 }}>CampusDrive</h1>
+          <p style={{ margin: 0, color: 'var(--muted)', fontSize: 14 }}>
+            Multi-tenant SaaS file vault for ABES clubs &amp; departments
+          </p>
+        </div>
 
-  const pct = usage ? Math.min(100, usage.percentUsed) : 0;
-  const barClass = pct >= 90 ? 'danger' : pct >= 70 ? 'warn' : '';
+        <div className="card">
+          <div style={{ display: 'flex', gap: 8, marginBottom: 18 }}>
+            {[
+              ['login', 'Sign In'],
+              ['register', 'Create Tenant'],
+              ['join', 'Join Tenant'],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                className={`btn ${authMode === key ? 'btn-primary' : ''}`}
+                style={{ flex: 1, justifyContent: 'center' }}
+                onClick={() => {
+                  setAuthMode(key);
+                  setError('');
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {error && (
+            <div className="alert alert-error" style={{ marginBottom: 14 }}>
+              <span>{error}</span>
+            </div>
+          )}
+
+          <form onSubmit={handleAuthSubmit} style={{ display: 'grid', gap: 12 }}>
+            {authMode === 'register' && (
+              <input
+                className="input"
+                placeholder="Club or Department Name (e.g. Robotics Club)"
+                value={form.tenantName}
+                onChange={(e) => setForm({ ...form, tenantName: e.target.value })}
+                required
+              />
+            )}
+            {authMode === 'join' && (
+              <input
+                className="input"
+                placeholder="Tenant Invite Code (e.g. ROBO-4A9F)"
+                value={form.inviteCode}
+                onChange={(e) => setForm({ ...form, inviteCode: e.target.value })}
+                required
+              />
+            )}
+            {authMode !== 'login' && (
+              <input
+                className="input"
+                placeholder="Your Full Name"
+                value={form.name}
+                onChange={(e) => setForm({ ...form, name: e.target.value })}
+                required
+              />
+            )}
+            <input
+              className="input"
+              type="email"
+              placeholder="Email Address"
+              value={form.email}
+              onChange={(e) => setForm({ ...form, email: e.target.value })}
+              required
+            />
+            <input
+              className="input"
+              type="password"
+              placeholder="Password (min 6 chars)"
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              required
+            />
+            <button className="btn btn-primary" type="submit" style={{ justifyContent: 'center', padding: 11 }}>
+              {authMode === 'login' ? 'Sign In' : authMode === 'register' ? 'Create Tenant & Owner Account' : 'Join Tenant as Member'}
+            </button>
+          </form>
+        </div>
+
+        <div style={{ textAlign: 'center', marginTop: 16, color: 'var(--muted)', fontSize: 12 }}>
+          {config.quotaMB} MB Quota · {config.shareLinkExpiryMinutes}m Expiring Links · {config.versionsKept} Versions Kept · Allowed:{' '}
+          {config.allowedExtensions.join(', ').toUpperCase()}
+        </div>
+      </div>
+    );
+  }
+
+  const usedPercent = Math.min(100, usage?.percentUsed || 0);
 
   return (
-    <div>
-      <header className="topbar">
-        <div className="brand">
-          <div>
-            <h1>CampusDrive · {user.tenantName}</h1>
-            <div className="brand-sub">
-              {user.name} ({user.email}) · <span style={{ textTransform: 'uppercase' }}>{user.role}</span>
-            </div>
+    <div className="container">
+      {/* Header */}
+      <div
+        className="card"
+        style={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 12,
+          marginBottom: 16,
+        }}
+      >
+        <div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <h1 style={{ margin: 0, fontSize: 22, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Cloud size={22} color="#4f7cff" /> CampusDrive
+            </h1>
+            <span className="badge">{session.tenant.name}</span>
+            <span className={`badge ${session.user.role === 'owner' ? 'badge-green' : ''}`}>
+              <ShieldCheck size={12} /> {session.user.role}
+            </span>
           </div>
-        </div>
-        <div className="topbar-right">
-          {user.inviteCode && (
+          <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 4 }}>
+            Signed in as <strong>{session.user.name}</strong> ({session.user.email}) · Invite Code:{' '}
+            <code style={{ color: '#9cb8ff' }}>{session.tenant.inviteCode}</code>{' '}
             <button
-              className="invite-pill"
-              onClick={() => copyText(user.inviteCode, 'Invite code')}
-              title="Click to copy invite code for members"
+              type="button"
+              className="btn btn-sm"
+              style={{ padding: '2px 7px', marginLeft: 4 }}
+              onClick={() => {
+                navigator.clipboard.writeText(session.tenant.inviteCode);
+                setNotice(`Copied invite code ${session.tenant.inviteCode}`);
+              }}
             >
-              Invite Code: <strong>{user.inviteCode}</strong> 📋
-            </button>
-          )}
-          <button className="btn btn-sm" onClick={logout}>
-            Logout
-          </button>
-        </div>
-      </header>
-
-      <main className="container">
-        {notice && (
-          <div className={`alert ${notice.type === 'error' ? 'alert-error' : 'alert-success'}`}>
-            <span>{notice.text}</span>
-            <button className="btn btn-ghost" onClick={() => setNotice(null)}>
-              ✕
+              <Copy size={11} /> Copy
             </button>
           </div>
-        )}
-
-        {/* Quota Meter */}
-        <section className="card">
-          <div className="quota-top">
-            <div>
-              <strong>Tenant Storage Quota</strong>
-              {usage && (
-                <span className="muted" style={{ marginLeft: 10 }}>
-                  {usage.usedMb} MB used · {usage.remainingMb} MB remaining of {usage.quotaMb} MB
-                </span>
-              )}
-            </div>
-            <span className={`badge ${pct >= 90 ? 'badge-amber' : 'badge-blue'}`}>{pct}% used</span>
-          </div>
-          <div className="quota-bar">
-            <div className={`quota-fill ${barClass}`} style={{ width: `${pct}%` }} />
-          </div>
-          {usage && (
-            <div className="quota-meta">
-              <span>Files: <strong>{usage.fileCount}</strong></span>
-              <span>Kept versions: <strong>{usage.versionCount}</strong> (max 3/file)</span>
-              <span>Saved by deduplication: <strong>{formatBytes(usage.savedByDedupBytes)}</strong></span>
-            </div>
-          )}
-        </section>
-
-        {/* Upload Bar */}
-        <section className="card">
-          <div className="upload-row">
-            <div>
-              <strong>Upload File to Cloud Object Storage</strong>
-              <div className="muted">
-                Allowed: PDF, PNG, JPG, DOCX · Re-uploading an existing filename creates a new version · Identical content is deduplicated.
-              </div>
-            </div>
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.png,.jpg,.jpeg,.docx"
-                style={{ display: 'none' }}
-                onChange={handleUpload}
-              />
-              <button
-                className="btn btn-primary"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={uploading}
-              >
-                {uploading ? 'Uploading…' : '+ Upload File'}
-              </button>
-            </div>
-          </div>
-        </section>
-
-        {/* Navigation Tabs */}
-        <div className="tabs">
-          <button className={`tab-btn ${tab === 'files' ? 'active' : ''}`} onClick={() => setTab('files')}>
-            Files ({files.length})
-          </button>
-          <button className={`tab-btn ${tab === 'activity' ? 'active' : ''}`} onClick={() => setTab('activity')}>
-            Activity Log ({logs.length})
-          </button>
-          <button className={`tab-btn ${tab === 'chart' ? 'active' : ''}`} onClick={() => setTab('chart')}>
-            Usage Chart
-          </button>
         </div>
 
-        {/* Tab: Files */}
-        {tab === 'files' && (
-          <section className="card table-wrap">
-            {files.length === 0 ? (
-              <div className="empty-state">
-                <p>No files uploaded yet in this tenant workspace.</p>
-              </div>
-            ) : (
-              <table className="table">
-                <thead>
-                  <tr>
-                    <th>Filename</th>
-                    <th>Version</th>
-                    <th>Size</th>
-                    <th>Updated</th>
-                    <th>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {files.map((f) => (
-                    <tr key={f.id}>
-                      <td>
-                        <strong>{f.name}</strong>
-                        <div className="mono-sm muted">{f.sha256 ? `sha256:${f.sha256.slice(0, 10)}…` : ''}</div>
-                      </td>
-                      <td>
-                        <span className="badge badge-blue">v{f.current_version}</span>{' '}
-                        <span className="muted">({f.version_count} kept)</span>
-                      </td>
-                      <td>{formatBytes(Number(f.size_bytes))}</td>
-                      <td className="muted">{new Date(f.updated_at).toLocaleString()}</td>
-                      <td className="actions-cell">
-                        <button className="btn btn-sm" onClick={() => handlePreview(f)}>
-                          Preview
-                        </button>
-                        <button className="btn btn-sm" onClick={() => handleDownload(f)}>
-                          Download
-                        </button>
-                        <button className="btn btn-sm" onClick={() => handleOpenVersions(f)}>
-                          Versions
-                        </button>
-                        <button className="btn btn-sm btn-primary" onClick={() => handleShare(f)}>
-                          Share
-                        </button>
-                        <button className="btn btn-sm btn-danger" onClick={() => handleDelete(f)}>
-                          Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        <button className="btn" onClick={handleLogout}>
+          <LogOut size={15} /> Logout
+        </button>
+      </div>
+
+      {error && (
+        <div className="alert alert-error" style={{ marginBottom: 14 }}>
+          <span>{error}</span>
+          <button className="btn btn-sm" onClick={() => setError('')}>
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {notice && (
+        <div className="alert alert-success" style={{ marginBottom: 14 }}>
+          <span>{notice}</span>
+          <button className="btn btn-sm" onClick={() => setNotice('')}>
+            <X size={13} />
+          </button>
+        </div>
+      )}
+
+      {/* Quota + Usage Chart */}
+      <div className="grid-2" style={{ marginBottom: 16 }}>
+        <div className="card">
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <HardDrive size={17} color="#4f7cff" /> Tenant Storage Quota
+            </h2>
+            <span className="badge">{usedPercent}% used</span>
+          </div>
+
+          <div
+            style={{
+              height: 12,
+              background: 'var(--bg)',
+              borderRadius: 999,
+              overflow: 'hidden',
+              border: '1px solid var(--border)',
+              marginBottom: 10,
+            }}
+          >
+            <div
+              style={{
+                width: `${usedPercent}%`,
+                height: '100%',
+                background: usedPercent > 85 ? 'var(--danger)' : usedPercent > 65 ? 'var(--warning)' : 'var(--primary)',
+                transition: 'width 0.3s ease',
+              }}
+            />
+          </div>
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, color: 'var(--muted)' }}>
+            <span>
+              Used: <strong style={{ color: 'var(--text)' }}>{usage?.usedMB ?? 0} MB</strong>
+            </span>
+            <span>
+              Remaining: <strong style={{ color: 'var(--text)' }}>{usage?.remainingMB ?? config.quotaMB} MB</strong> / {config.quotaMB} MB
+            </span>
+          </div>
+
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+            <span className="badge">{usage?.fileCount ?? 0} files ({usage?.totalVersions ?? 0} versions)</span>
+            {usage?.deduplicatedSavedBytes > 0 && (
+              <span className="badge badge-green">
+                Dedup saved {formatBytes(usage.deduplicatedSavedBytes)}
+              </span>
             )}
-          </section>
-        )}
+          </div>
+        </div>
 
-        {/* Tab: Activity Log */}
-        {tab === 'activity' && (
-          <section className="card table-wrap">
-            <table className="table">
+        <div className="card">
+          <h2 style={{ margin: '0 0 6px', fontSize: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Activity size={17} color="#4f7cff" /> Usage Over Time
+          </h2>
+          <UsageChart history={usage?.usageHistory || []} quotaMB={config.quotaMB} />
+        </div>
+      </div>
+
+      {/* Upload Box */}
+      <div className="card" style={{ marginBottom: 16 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div>
+            <h2 style={{ margin: '0 0 4px', fontSize: 16, display: 'flex', alignItems: 'center', gap: 8 }}>
+              <Upload size={17} color="#4f7cff" /> Upload to Cloud Object Storage
+            </h2>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--muted)' }}>
+              Allowed: <strong>{config.allowedExtensions.join(', ').toUpperCase()}</strong> · Max {config.quotaMB} MB per tenant · Latest {config.versionsKept} versions kept
+            </p>
+          </div>
+          <label className="btn btn-primary">
+            <Upload size={15} /> {uploading ? 'Uploading...' : 'Choose File'}
+            <input
+              type="file"
+              style={{ display: 'none' }}
+              disabled={uploading}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                handleFileUpload(file);
+              }}
+            />
+          </label>
+        </div>
+      </div>
+
+      {/* Files Table */}
+      <div className="card" style={{ marginBottom: 16 }}>
+        <h2 style={{ margin: '0 0 12px', fontSize: 16 }}>Tenant Files</h2>
+        {files.length === 0 ? (
+          <p style={{ color: 'var(--muted)', fontSize: 13, margin: 0 }}>
+            No files uploaded yet. Upload a PDF, PNG, JPG, or DOCX to get started.
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table>
               <thead>
                 <tr>
-                  <th>Time</th>
-                  <th>User</th>
-                  <th>Action</th>
-                  <th>File</th>
-                  <th>Details</th>
+                  <th>Name</th>
+                  <th>Type</th>
+                  <th>Version</th>
+                  <th>Size</th>
+                  <th>Updated</th>
+                  <th>Actions</th>
                 </tr>
               </thead>
               <tbody>
-                {logs.map((l) => (
-                  <tr key={l.id}>
-                    <td className="muted">{new Date(l.created_at).toLocaleString()}</td>
-                    <td className="mono-sm">{l.user_email || '—'}</td>
+                {files.map((f) => {
+                  const latest = f.versions[f.versions.length - 1];
+                  const canPreview = f.extension === 'pdf' || f.extension === 'png' || f.extension === 'jpg';
+                  return (
+                    <tr key={f._id}>
+                      <td style={{ fontWeight: 600 }}>{f.name}</td>
+                      <td>
+                        <span className="badge">{f.extension.toUpperCase()}</span>
+                      </td>
+                      <td>
+                        <span className="badge badge-amber">v{f.currentVersionNumber} ({f.versions.length} kept)</span>
+                      </td>
+                      <td>{formatBytes(latest?.sizeBytes)}</td>
+                      <td style={{ color: 'var(--muted)' }}>{formatDate(f.updatedAt)}</td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                          {canPreview && (
+                            <button className="btn btn-sm" onClick={() => handlePreview(f)}>
+                              <Eye size={13} /> Preview
+                            </button>
+                          )}
+                          <button className="btn btn-sm" onClick={() => handleDownload(f)}>
+                            <Download size={13} /> Download
+                          </button>
+                          <button className="btn btn-sm" onClick={() => handleShare(f)}>
+                            <Share2 size={13} /> Share ({config.shareLinkExpiryMinutes}m)
+                          </button>
+                          <button className="btn btn-sm" onClick={() => setVersionModalFile(f)}>
+                            <History size={13} /> Versions
+                          </button>
+                          <button className="btn btn-sm btn-danger" onClick={() => handleDelete(f)}>
+                            <Trash2 size={13} /> Delete
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
+      {/* Activity Log */}
+      <div className="card">
+        <h2 style={{ margin: '0 0 12px', fontSize: 16 }}>Tenant Activity Log</h2>
+        {logs.length === 0 ? (
+          <p style={{ color: 'var(--muted)', fontSize: 13, margin: 0 }}>No activity yet.</p>
+        ) : (
+          <div className="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>File</th>
+                  <th>User</th>
+                  <th>Details</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {logs.map((log) => (
+                  <tr key={log._id}>
                     <td>
-                      <span className="badge badge-gray" style={{ textTransform: 'uppercase' }}>
-                        {l.action}
-                      </span>
+                      <span className="badge">{log.action}</span>
                     </td>
-                    <td>{l.file_name || '—'}</td>
-                    <td className="muted">{l.details || '—'}</td>
+                    <td>{log.fileName || '—'}</td>
+                    <td>{log.userName}</td>
+                    <td style={{ color: 'var(--muted)' }}>{log.details}</td>
+                    <td style={{ color: 'var(--muted)' }}>{formatDate(log.createdAt)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </section>
+          </div>
         )}
+      </div>
 
-        {/* Tab: Usage Chart */}
-        {tab === 'chart' && (
-          <section className="card">
-            <UsageChart snapshots={history.snapshots} quotaBytes={history.quotaBytes} />
-          </section>
-        )}
-      </main>
-
-      <PreviewModal preview={preview} onClose={() => setPreview(null)} />
-      <VersionsModal
-        data={versionsData}
-        onRestore={handleRestoreVersion}
-        onDownloadVersion={handleDownloadVersion}
-        onClose={() => setVersionsData(null)}
-      />
-
-      {shareModal && (
-        <div className="modal-backdrop" onClick={() => setShareModal(null)}>
+      {/* Share Link Modal */}
+      {shareResult && (
+        <div className="modal-backdrop" onClick={() => setShareResult(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h3>Expiring Share Link — {shareModal.name}</h3>
-              <button className="btn btn-ghost" onClick={() => setShareModal(null)}>
-                ✕
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Expiring Share Link</h3>
+              <button className="btn btn-sm" onClick={() => setShareResult(null)}>
+                <X size={14} />
               </button>
             </div>
-            <div className="modal-body">
-              <p className="muted">
-                Anyone with this link can download the file until{' '}
-                <strong>{new Date(shareModal.expiresAt).toLocaleString()}</strong> ({shareModal.expiryMinutes} minutes).
-                After expiry, it returns HTTP <strong>410 Gone</strong>.
-              </p>
-              <div className="share-box">
-                <input className="input mono-sm" readOnly value={shareModal.url} />
-                <button className="btn btn-primary" onClick={() => copyText(shareModal.url, 'Share link')}>
-                  Copy
-                </button>
-              </div>
+            <p style={{ fontSize: 13, color: 'var(--muted)' }}>
+              Anyone with this link can download <strong>{shareResult.fileName}</strong> until{' '}
+              <strong>{formatDate(shareResult.expiresAt)}</strong> ({shareResult.expiresInMinutes} minutes).
+            </p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input className="input" readOnly value={shareResult.shareUrl} />
+              <button
+                className="btn btn-primary"
+                onClick={() => {
+                  navigator.clipboard.writeText(shareResult.shareUrl);
+                  setNotice('Share link copied to clipboard!');
+                }}
+              >
+                <Copy size={14} /> Copy
+              </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Versions Modal */}
+      {versionModalFile && (
+        <div className="modal-backdrop" onClick={() => setVersionModalFile(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Versions — {versionModalFile.name}</h3>
+              <button className="btn btn-sm" onClick={() => setVersionModalFile(null)}>
+                <X size={14} />
+              </button>
+            </div>
+            <table>
+              <thead>
+                <tr>
+                  <th>Version</th>
+                  <th>Size</th>
+                  <th>Uploaded By</th>
+                  <th>Time</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[...versionModalFile.versions].reverse().map((v) => (
+                  <tr key={v.versionNumber}>
+                    <td>
+                      <span className="badge">v{v.versionNumber}</span>
+                    </td>
+                    <td>{formatBytes(v.sizeBytes)}</td>
+                    <td>{v.uploadedByName}</td>
+                    <td style={{ color: 'var(--muted)' }}>{formatDate(v.createdAt)}</td>
+                    <td>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          className="btn btn-sm"
+                          onClick={() => handleDownload(versionModalFile, v.versionNumber)}
+                        >
+                          <Download size={12} /> Download
+                        </button>
+                        {v.versionNumber !== versionModalFile.currentVersionNumber && (
+                          <button
+                            className="btn btn-sm btn-primary"
+                            onClick={() => handleRestore(versionModalFile._id, v.versionNumber)}
+                          >
+                            <RotateCcw size={12} /> Restore
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Preview Modal */}
+      {previewData && (
+        <div className="modal-backdrop" onClick={closePreview}>
+          <div className="modal" style={{ width: 'min(920px, 100%)' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>Preview — {previewData.file.name}</h3>
+              <button className="btn btn-sm" onClick={closePreview}>
+                <X size={14} />
+              </button>
+            </div>
+            {previewData.file.extension === 'pdf' ? (
+              <iframe
+                src={previewData.url}
+                title={previewData.file.name}
+                style={{ width: '100%', height: '70vh', border: 'none', borderRadius: 8, background: '#fff' }}
+              />
+            ) : (
+              <img
+                src={previewData.url}
+                alt={previewData.file.name}
+                style={{ maxWidth: '100%', maxHeight: '70vh', display: 'block', margin: '0 auto', borderRadius: 8 }}
+              />
+            )}
           </div>
         </div>
       )}

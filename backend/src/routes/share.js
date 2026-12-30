@@ -1,50 +1,52 @@
-const express = require('express');
-const db = require('../db');
-const storage = require('../storage');
+import { Router } from 'express';
+import { ShareLink } from '../models/ShareLink.js';
+import { FileModel } from '../models/File.js';
+import { fetchObjectStream } from '../services/storage.js';
 
-const router = express.Router();
+const router = Router();
 
-// GET /s/:token - Public expiring share link download
-router.get('/:token', async (req, res, next) => {
+router.get('/:token', async (req, res) => {
   try {
-    const { rows } = await db.query(
-      `SELECT s.id, s.tenant_id, s.file_id, s.version_number, s.expires_at,
-              f.name, fv.mime_type, b.storage_key
-       FROM share_links s
-       JOIN files f ON f.id = s.file_id
-       JOIN file_versions fv ON fv.file_id = s.file_id AND fv.version_number = s.version_number
-       JOIN tenant_blobs b ON b.id = fv.blob_id
-       WHERE s.token = $1`,
-      [req.params.token]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'Share link not found or the file has been deleted.' });
+    const link = await ShareLink.findOne({ token: req.params.token }).lean();
+    if (!link) {
+      return res.status(404).json({ error: 'Share link not found' });
     }
 
-    const link = rows[0];
-    if (new Date(link.expires_at).getTime() <= Date.now()) {
+    if (new Date() > new Date(link.expiresAt)) {
       return res.status(410).json({
-        error: `This share link expired at ${new Date(link.expires_at).toISOString()}. Ask the owner to generate a new link.`,
+        error: 'This share link has expired. Ask the file owner for a new link.',
+        expiredAt: link.expiresAt,
       });
     }
 
-    const buffer = await storage.downloadObject(link.storage_key);
+    const fileDoc = await FileModel.findOne({ _id: link.fileId, tenantId: link.tenantId }).lean();
+    if (!fileDoc) {
+      return res.status(404).json({ error: 'Shared file no longer exists' });
+    }
 
-    await db.logActivity({
-      tenantId: link.tenant_id,
-      userEmail: 'public-share-link',
-      action: 'download',
-      fileName: link.name,
-      details: `Downloaded v${link.version_number} via share link`,
+    const version =
+      fileDoc.versions.find((v) => v.versionNumber === link.versionNumber) ||
+      fileDoc.versions[fileDoc.versions.length - 1];
+
+    if (!version) {
+      return res.status(404).json({ error: 'File version not found' });
+    }
+
+    const upstream = await fetchObjectStream({
+      storageKey: version.storageKey,
+      storageUrl: version.storageUrl,
     });
+    const arrayBuf = await upstream.arrayBuffer();
 
-    res.setHeader('Content-Type', link.mime_type);
-    res.setHeader('Content-Disposition', `attachment; filename="${link.name}"`);
-    return res.send(buffer);
+    res.setHeader('Content-Type', fileDoc.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${encodeURIComponent(fileDoc.name)}"`
+    );
+    return res.send(Buffer.from(arrayBuf));
   } catch (err) {
-    return next(err);
+    return res.status(500).json({ error: err.message || 'Failed to serve shared file' });
   }
 });
 
-module.exports = router;
+export default router;

@@ -1,397 +1,395 @@
-const crypto = require('crypto');
-const path = require('path');
-const express = require('express');
-const multer = require('multer');
-const config = require('../config');
-const db = require('../db');
-const storage = require('../storage');
-const { requireAuth } = require('../middleware/auth');
+import { Router } from 'express';
+import crypto from 'crypto';
+import path from 'path';
+import multer from 'multer';
+import { SYSTEM_PARAMS } from '../config/systemParams.js';
+import { requireAuth } from '../middleware/auth.js';
+import { FileModel } from '../models/File.js';
+import { Tenant } from '../models/Tenant.js';
+import { ShareLink } from '../models/ShareLink.js';
+import { uploadObject, fetchObjectStream, deleteObject } from '../services/storage.js';
+import {
+  formatBytes,
+  recomputeTenantUsedBytes,
+  isStorageKeyReferenced,
+  logActivity,
+} from '../services/quota.js';
 
-const router = express.Router();
+const router = Router();
 
-// Store uploaded file ONLY in RAM (never on server disk!)
 const upload = multer({
   storage: multer.memoryStorage(),
   limits: {
-    fileSize: config.quotaPerTenantBytes + 1024 * 1024, // allow just over quota so we return exact quota error
+    fileSize: SYSTEM_PARAMS.QUOTA_PER_TENANT_BYTES,
   },
 });
 
-function formatMB(bytes) {
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+function getFileExtension(filename) {
+  return path.extname(filename).replace('.', '').toLowerCase();
 }
 
-function isAllowedFile(originalname, mimetype) {
-  const ext = path.extname(originalname || '').toLowerCase();
-  return config.allowedExtensions.includes(ext) && config.allowedMimeTypes.includes(mimetype);
+function isAllowedFile(file) {
+  const ext = getFileExtension(file.originalname);
+  if (!SYSTEM_PARAMS.ALLOWED_EXTENSIONS.includes(ext)) {
+    return { ok: false, ext, reason: `Unsupported file type ".${ext || 'unknown'}". Allowed types: ${SYSTEM_PARAMS.ALLOWED_EXTENSIONS.join(', ').toUpperCase()}.` };
+  }
+  const allowedMimes = SYSTEM_PARAMS.ALLOWED_MIME_TYPES[ext] || [];
+  if (!allowedMimes.includes(file.mimetype)) {
+    return { ok: false, ext, reason: `Invalid MIME type "${file.mimetype}" for .${ext} file.` };
+  }
+  return { ok: true, ext };
 }
 
-// POST /api/files - Upload file (creates new version if name exists, deduplicates by SHA-256)
-router.post('/', requireAuth, upload.single('file'), async (req, res, next) => {
+router.get('/', requireAuth, async (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ error: 'No file provided. Send multipart/form-data with field name "file".' });
-    }
-
-    const { originalname, mimetype, buffer, size } = req.file;
-    const safeName = path.basename(originalname).trim();
-
-    if (!isAllowedFile(safeName, mimetype)) {
-      return res.status(400).json({
-        error: `Unsupported file type (${path.extname(safeName) || mimetype}). Allowed types: PDF, PNG, JPG, and DOCX only.`,
-      });
-    }
-
-    const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
-
-    // Check if an identical blob already exists for this tenant (deduplication bonus)
-    const existingBlobRes = await db.query(
-      'SELECT id, storage_key, size_bytes FROM tenant_blobs WHERE tenant_id = $1 AND sha256 = $2',
-      [req.user.tenantId, sha256]
-    );
-    const isDuplicate = existingBlobRes.rows.length > 0;
-
-    // Quota check (only adds bytes if NOT deduplicated)
-    const usedBytes = await db.getTenantUsedBytes(req.user.tenantId);
-    const quotaBytes = config.quotaPerTenantBytes;
-    const remainingBytes = Math.max(0, quotaBytes - usedBytes);
-    const additionalBytes = isDuplicate ? 0 : size;
-
-    if (usedBytes + additionalBytes > quotaBytes) {
-      return res.status(413).json({
-        error: `Quota exceeded! File size is ${formatMB(size)} (${size} bytes), but only ${formatMB(remainingBytes)} (${remainingBytes} bytes) remains out of ${config.quotaPerTenantMb} MB (${formatMB(usedBytes)} currently used). Delete old files to free space.`,
-        quotaBytes,
-        usedBytes,
-        remainingBytes,
-        fileSizeBytes: size,
-      });
-    }
-
-    // Upload to real cloud object storage only if not already deduplicated
-    let blobId;
-    if (isDuplicate) {
-      blobId = existingBlobRes.rows[0].id;
-    } else {
-      const storageKey = `${req.user.tenantId}/blobs/${sha256}${path.extname(safeName).toLowerCase()}`;
-      await storage.uploadObject(storageKey, buffer, mimetype);
-      const blobRes = await db.query(
-        `INSERT INTO tenant_blobs (tenant_id, sha256, size_bytes, storage_key)
-         VALUES ($1, $2, $3, $4)
-         RETURNING id`,
-        [req.user.tenantId, sha256, size, storageKey]
-      );
-      blobId = blobRes.rows[0].id;
-    }
-
-    // Create or version file record
-    const existingFileRes = await db.query(
-      'SELECT id, current_version FROM files WHERE tenant_id = $1 AND name = $2',
-      [req.user.tenantId, safeName]
-    );
-
-    let fileId;
-    let newVersion;
-    if (existingFileRes.rows.length === 0) {
-      newVersion = 1;
-      const insertFileRes = await db.query(
-        `INSERT INTO files (tenant_id, name, mime_type, current_version, created_by)
-         VALUES ($1, $2, $3, $4, $5)
-         RETURNING id`,
-        [req.user.tenantId, safeName, mimetype, newVersion, req.user.id]
-      );
-      fileId = insertFileRes.rows[0].id;
-    } else {
-      fileId = existingFileRes.rows[0].id;
-      newVersion = existingFileRes.rows[0].current_version + 1;
-      await db.query(
-        'UPDATE files SET current_version = $1, mime_type = $2, updated_at = NOW() WHERE id = $3 AND tenant_id = $4',
-        [newVersion, mimetype, fileId, req.user.tenantId]
-      );
-    }
-
-    await db.query(
-      `INSERT INTO file_versions (tenant_id, file_id, version_number, blob_id, size_bytes, sha256, mime_type, uploaded_by)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [req.user.tenantId, fileId, newVersion, blobId, size, sha256, mimetype, req.user.id]
-    );
-
-    // Enforce max versions kept (default: 3). Delete older versions automatically.
-    const oldVersionsRes = await db.query(
-      `SELECT id, version_number FROM file_versions
-       WHERE file_id = $1 AND tenant_id = $2
-       ORDER BY version_number DESC
-       OFFSET $3`,
-      [fileId, req.user.tenantId, config.maxVersionsKept]
-    );
-    for (const oldVer of oldVersionsRes.rows) {
-      await db.query('DELETE FROM file_versions WHERE id = $1 AND tenant_id = $2', [oldVer.id, req.user.tenantId]);
-    }
-
-    // Remove orphan blobs from Postgres + Supabase Storage so quota frees immediately
-    await db.cleanupOrphanBlobs(req.user.tenantId, storage);
-
-    const updatedUsedBytes = await db.recordUsageSnapshot(req.user.tenantId);
-
-    await db.logActivity({
-      tenantId: req.user.tenantId,
-      userId: req.user.id,
-      userEmail: req.user.email,
-      action: 'upload',
-      fileName: safeName,
-      details: isDuplicate
-        ? `v${newVersion} (${formatMB(size)}) — deduplicated (0 extra bytes used)`
-        : `v${newVersion} (${formatMB(size)})`,
-    });
-
-    return res.status(201).json({
-      id: fileId,
-      name: safeName,
-      version: newVersion,
-      sizeBytes: size,
-      deduplicated: isDuplicate,
-      prunedVersions: oldVersionsRes.rows.length,
-      usedBytes: updatedUsedBytes,
-      remainingBytes: Math.max(0, quotaBytes - updatedUsedBytes),
-      quotaBytes,
-    });
+    const files = await FileModel.find({ tenantId: req.user.tenantId })
+      .sort({ updatedAt: -1 })
+      .lean();
+    return res.json({ files });
   } catch (err) {
-    return next(err);
+    return res.status(500).json({ error: err.message || 'Failed to list files' });
   }
 });
 
-// GET /api/files - List files strictly for caller's tenant
-router.get('/', requireAuth, async (req, res, next) => {
-  try {
-    const { rows } = await db.query(
-      `SELECT f.id, f.name, f.mime_type, f.current_version, f.created_at, f.updated_at,
-              f.ai_summary, f.ai_tags,
-              fv.size_bytes, fv.sha256,
-              (SELECT COUNT(*)::INT FROM file_versions WHERE file_id = f.id) AS version_count
-       FROM files f
-       LEFT JOIN file_versions fv
-         ON fv.file_id = f.id AND fv.version_number = f.current_version
-       WHERE f.tenant_id = $1
-       ORDER BY f.updated_at DESC`,
-      [req.user.tenantId]
-    );
-    return res.json({ files: rows });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-// GET /api/files/:id/download - Download current (or ?version=N) file
-router.get('/:id/download', requireAuth, async (req, res, next) => {
-  try {
-    const fileId = req.params.id;
-    const requestedVersion = req.query.version ? Number(req.query.version) : null;
-
-    const { rows } = await db.query(
-      `SELECT f.id, f.name, f.current_version, fv.version_number, fv.mime_type, b.storage_key
-       FROM files f
-       JOIN file_versions fv ON fv.file_id = f.id
-       JOIN tenant_blobs b ON b.id = fv.blob_id
-       WHERE f.id = $1
-         AND f.tenant_id = $2
-         AND fv.version_number = COALESCE($3, f.current_version)`,
-      [fileId, req.user.tenantId, requestedVersion]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'File not found in your tenant workspace.' });
+router.post('/', requireAuth, (req, res) => {
+  upload.single('file')(req, res, async (multerErr) => {
+    if (multerErr) {
+      if (multerErr.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({
+          error: `File exceeds the ${SYSTEM_PARAMS.QUOTA_PER_TENANT_MB} MB per-tenant quota.`,
+        });
+      }
+      return res.status(400).json({ error: multerErr.message || 'File upload error' });
     }
 
-    const file = rows[0];
-    const buffer = await storage.downloadObject(file.storage_key);
+    try {
+      if (!req.file) {
+        return res.status(400).json({ error: 'No file provided' });
+      }
 
-    await db.logActivity({
-      tenantId: req.user.tenantId,
-      userId: req.user.id,
-      userEmail: req.user.email,
-      action: 'download',
-      fileName: file.name,
-      details: `Downloaded v${file.version_number}`,
+      const check = isAllowedFile(req.file);
+      if (!check.ok) {
+        return res.status(400).json({ error: check.reason });
+      }
+
+      const tenant = await Tenant.findById(req.user.tenantId);
+      if (!tenant) {
+        return res.status(404).json({ error: 'Tenant not found' });
+      }
+
+      const contentHash = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+
+      // Bonus: Content-hash deduplication within tenant
+      const duplicateMatch = await FileModel.findOne({
+        tenantId: tenant._id,
+        'versions.contentHash': contentHash,
+      }).lean();
+
+      let existingStoredVersion = null;
+      if (duplicateMatch) {
+        existingStoredVersion = duplicateMatch.versions.find((v) => v.contentHash === contentHash);
+      }
+
+      const additionalBytes = existingStoredVersion ? 0 : req.file.size;
+      const remainingBytes = Math.max(0, SYSTEM_PARAMS.QUOTA_PER_TENANT_BYTES - tenant.usedBytes);
+
+      if (tenant.usedBytes + additionalBytes > SYSTEM_PARAMS.QUOTA_PER_TENANT_BYTES) {
+        return res.status(413).json({
+          error: `Quota exceeded: "${req.file.originalname}" is ${formatBytes(req.file.size)}, but only ${formatBytes(remainingBytes)} of ${SYSTEM_PARAMS.QUOTA_PER_TENANT_MB} MB remains (used: ${formatBytes(tenant.usedBytes)}).`,
+          quotaBytes: SYSTEM_PARAMS.QUOTA_PER_TENANT_BYTES,
+          usedBytes: tenant.usedBytes,
+          remainingBytes,
+          fileSizeBytes: req.file.size,
+        });
+      }
+
+      let storageKey;
+      let storageUrl;
+      const deduplicated = Boolean(existingStoredVersion);
+
+      if (deduplicated) {
+        storageKey = existingStoredVersion.storageKey;
+        storageUrl = existingStoredVersion.storageUrl;
+      } else {
+        const uploaded = await uploadObject({
+          buffer: req.file.buffer,
+          tenantId: tenant._id.toString(),
+          fileName: req.file.originalname,
+          extension: check.ext,
+          mimeType: req.file.mimetype,
+          contentHash,
+        });
+        storageKey = uploaded.storageKey;
+        storageUrl = uploaded.storageUrl;
+      }
+
+      let fileDoc = await FileModel.findOne({
+        tenantId: tenant._id,
+        name: req.file.originalname,
+      });
+
+      const prunedKeys = [];
+
+      if (fileDoc) {
+        const nextVersion = fileDoc.currentVersionNumber + 1;
+        fileDoc.versions.push({
+          versionNumber: nextVersion,
+          sizeBytes: req.file.size,
+          contentHash,
+          storageKey,
+          storageUrl,
+          uploadedBy: req.user.id,
+          uploadedByName: req.user.name,
+        });
+        fileDoc.currentVersionNumber = nextVersion;
+
+        while (fileDoc.versions.length > SYSTEM_PARAMS.VERSIONS_KEPT) {
+          const removed = fileDoc.versions.shift();
+          if (removed?.storageKey) {
+            prunedKeys.push(removed.storageKey);
+          }
+        }
+        await fileDoc.save();
+      } else {
+        fileDoc = await FileModel.create({
+          tenantId: tenant._id,
+          name: req.file.originalname,
+          extension: check.ext,
+          mimeType: req.file.mimetype,
+          currentVersionNumber: 1,
+          versions: [
+            {
+              versionNumber: 1,
+              sizeBytes: req.file.size,
+              contentHash,
+              storageKey,
+              storageUrl,
+              uploadedBy: req.user.id,
+              uploadedByName: req.user.name,
+            },
+          ],
+        });
+      }
+
+      for (const key of prunedKeys) {
+        const stillUsed = await isStorageKeyReferenced(tenant._id, key);
+        if (!stillUsed) {
+          await deleteObject(key).catch(() => {});
+        }
+      }
+
+      const usedBytesAfter = await recomputeTenantUsedBytes(tenant._id);
+
+      await logActivity({
+        tenantId: tenant._id,
+        userId: req.user.id,
+        userName: req.user.name,
+        action: 'UPLOAD',
+        fileName: fileDoc.name,
+        details: `Uploaded v${fileDoc.currentVersionNumber} (${formatBytes(req.file.size)})${deduplicated ? ' [deduplicated]' : ''}`,
+        usedBytesAfter,
+      });
+
+      return res.status(201).json({
+        file: fileDoc,
+        deduplicated,
+        usedBytes: usedBytesAfter,
+        remainingBytes: Math.max(0, SYSTEM_PARAMS.QUOTA_PER_TENANT_BYTES - usedBytesAfter),
+      });
+    } catch (err) {
+      return res.status(500).json({ error: err.message || 'Upload failed' });
+    }
+  });
+});
+
+router.get('/:id/download', requireAuth, async (req, res) => {
+  try {
+    const fileDoc = await FileModel.findOne({ _id: req.params.id, tenantId: req.user.tenantId });
+    if (!fileDoc) {
+      return res.status(404).json({ error: 'File not found in your tenant' });
+    }
+
+    const targetVersionNum = req.query.version
+      ? Number(req.query.version)
+      : fileDoc.currentVersionNumber;
+    const version = fileDoc.versions.find((v) => v.versionNumber === targetVersionNum);
+    if (!version) {
+      return res.status(404).json({ error: `Version ${targetVersionNum} not found` });
+    }
+
+    const upstream = await fetchObjectStream({
+      storageKey: version.storageKey,
+      storageUrl: version.storageUrl,
     });
+    const arrayBuf = await upstream.arrayBuffer();
+    const buffer = Buffer.from(arrayBuf);
 
-    res.setHeader('Content-Type', file.mime_type);
-    res.setHeader('Content-Disposition', `attachment; filename="${file.name}"`);
+    const isPreview = req.query.preview === '1';
+    if (!isPreview) {
+      const tenant = await Tenant.findById(req.user.tenantId).select('usedBytes').lean();
+      await logActivity({
+        tenantId: req.user.tenantId,
+        userId: req.user.id,
+        userName: req.user.name,
+        action: 'DOWNLOAD',
+        fileName: fileDoc.name,
+        details: `Downloaded v${version.versionNumber}`,
+        usedBytesAfter: tenant?.usedBytes ?? 0,
+      });
+    }
+
+    res.setHeader('Content-Type', fileDoc.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `${isPreview ? 'inline' : 'attachment'}; filename="${encodeURIComponent(fileDoc.name)}"`
+    );
     return res.send(buffer);
   } catch (err) {
-    return next(err);
+    return res.status(500).json({ error: err.message || 'Download failed' });
   }
 });
 
-// GET /api/files/:id/preview - Signed URL for in-browser PDF/image preview (bonus feature)
-router.get('/:id/preview', requireAuth, async (req, res, next) => {
+router.post('/:id/restore', requireAuth, async (req, res) => {
   try {
-    const { rows } = await db.query(
-      `SELECT f.id, f.name, fv.mime_type, b.storage_key
-       FROM files f
-       JOIN file_versions fv ON fv.file_id = f.id AND fv.version_number = f.current_version
-       JOIN tenant_blobs b ON b.id = fv.blob_id
-       WHERE f.id = $1 AND f.tenant_id = $2`,
-      [req.params.id, req.user.tenantId]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'File not found in your tenant workspace.' });
+    const { versionNumber } = req.body;
+    const fileDoc = await FileModel.findOne({ _id: req.params.id, tenantId: req.user.tenantId });
+    if (!fileDoc) {
+      return res.status(404).json({ error: 'File not found in your tenant' });
     }
 
-    const file = rows[0];
-    const signedUrl = await storage.createSignedUrl(file.storage_key, 300);
-    return res.json({ name: file.name, mimeType: file.mime_type, url: signedUrl });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-// GET /api/files/:id/versions - List up to 3 kept versions
-router.get('/:id/versions', requireAuth, async (req, res, next) => {
-  try {
-    const fileRes = await db.query(
-      'SELECT id, name, current_version FROM files WHERE id = $1 AND tenant_id = $2',
-      [req.params.id, req.user.tenantId]
-    );
-    if (fileRes.rows.length === 0) {
-      return res.status(404).json({ error: 'File not found in your tenant workspace.' });
+    const target = fileDoc.versions.find((v) => v.versionNumber === Number(versionNumber));
+    if (!target) {
+      return res.status(404).json({ error: `Version ${versionNumber} not found` });
     }
 
-    const { rows } = await db.query(
-      `SELECT fv.id, fv.version_number, fv.size_bytes, fv.sha256, fv.mime_type, fv.created_at,
-              u.email AS uploaded_by_email
-       FROM file_versions fv
-       LEFT JOIN users u ON u.id = fv.uploaded_by
-       WHERE fv.file_id = $1 AND fv.tenant_id = $2
-       ORDER BY fv.version_number DESC`,
-      [req.params.id, req.user.tenantId]
-    );
+    const nextVersion = fileDoc.currentVersionNumber + 1;
+    fileDoc.versions.push({
+      versionNumber: nextVersion,
+      sizeBytes: target.sizeBytes,
+      contentHash: target.contentHash,
+      storageKey: target.storageKey,
+      storageUrl: target.storageUrl,
+      uploadedBy: req.user.id,
+      uploadedByName: req.user.name,
+    });
+    fileDoc.currentVersionNumber = nextVersion;
 
-    return res.json({ file: fileRes.rows[0], versions: rows });
-  } catch (err) {
-    return next(err);
-  }
-});
-
-// POST /api/files/:id/restore/:version - Restore an older version as the active current version
-router.post('/:id/restore/:version', requireAuth, async (req, res, next) => {
-  try {
-    const fileId = req.params.id;
-    const versionNumber = Number(req.params.version);
-
-    const { rows } = await db.query(
-      `SELECT f.id, f.name, f.current_version, fv.blob_id, fv.size_bytes, fv.sha256, fv.mime_type
-       FROM files f
-       JOIN file_versions fv ON fv.file_id = f.id
-       WHERE f.id = $1 AND f.tenant_id = $2 AND fv.version_number = $3`,
-      [fileId, req.user.tenantId, versionNumber]
-    );
-
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'Version not found in your tenant workspace.' });
+    const prunedKeys = [];
+    while (fileDoc.versions.length > SYSTEM_PARAMS.VERSIONS_KEPT) {
+      const removed = fileDoc.versions.shift();
+      if (removed?.storageKey) prunedKeys.push(removed.storageKey);
     }
 
-    const target = rows[0];
-    await db.query(
-      'UPDATE files SET current_version = $1, mime_type = $2, updated_at = NOW() WHERE id = $3 AND tenant_id = $4',
-      [versionNumber, target.mime_type, fileId, req.user.tenantId]
-    );
+    await fileDoc.save();
 
-    await db.logActivity({
+    for (const key of prunedKeys) {
+      const stillUsed = await isStorageKeyReferenced(req.user.tenantId, key);
+      if (!stillUsed) {
+        await deleteObject(key).catch(() => {});
+      }
+    }
+
+    const usedBytesAfter = await recomputeTenantUsedBytes(req.user.tenantId);
+
+    await logActivity({
       tenantId: req.user.tenantId,
       userId: req.user.id,
-      userEmail: req.user.email,
-      action: 'restore',
-      fileName: target.name,
-      details: `Restored v${versionNumber} as current version`,
+      userName: req.user.name,
+      action: 'RESTORE',
+      fileName: fileDoc.name,
+      details: `Restored v${target.versionNumber} as v${nextVersion}`,
+      usedBytesAfter,
     });
 
-    return res.json({
-      message: `Restored "${target.name}" to version ${versionNumber}.`,
-      fileId,
-      currentVersion: versionNumber,
-    });
+    return res.json({ file: fileDoc, usedBytes: usedBytesAfter });
   } catch (err) {
-    return next(err);
+    return res.status(500).json({ error: err.message || 'Restore failed' });
   }
 });
 
-// POST /api/files/:id/share - Create expiring share link (10 minutes)
-router.post('/:id/share', requireAuth, async (req, res, next) => {
+router.post('/:id/share', requireAuth, async (req, res) => {
   try {
-    const { rows } = await db.query(
-      'SELECT id, name, current_version FROM files WHERE id = $1 AND tenant_id = $2',
-      [req.params.id, req.user.tenantId]
-    );
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'File not found in your tenant workspace.' });
+    const fileDoc = await FileModel.findOne({ _id: req.params.id, tenantId: req.user.tenantId });
+    if (!fileDoc) {
+      return res.status(404).json({ error: 'File not found in your tenant' });
     }
 
-    const file = rows[0];
-    const token = crypto.randomBytes(20).toString('hex');
-    const expiresAt = new Date(Date.now() + config.shareLinkExpiryMinutes * 60 * 1000);
+    const token = crypto.randomBytes(24).toString('hex');
+    const expiresAt = new Date(Date.now() + SYSTEM_PARAMS.SHARE_LINK_EXPIRY_MS);
 
-    await db.query(
-      `INSERT INTO share_links (tenant_id, file_id, version_number, token, created_by, expires_at)
-       VALUES ($1, $2, $3, $4, $5, $6)`,
-      [req.user.tenantId, file.id, file.current_version, token, req.user.id, expiresAt]
-    );
+    await ShareLink.create({
+      token,
+      tenantId: req.user.tenantId,
+      fileId: fileDoc._id,
+      versionNumber: fileDoc.currentVersionNumber,
+      createdBy: req.user.id,
+      expiresAt,
+    });
 
-    await db.logActivity({
+    const tenant = await Tenant.findById(req.user.tenantId).select('usedBytes').lean();
+    await logActivity({
       tenantId: req.user.tenantId,
       userId: req.user.id,
-      userEmail: req.user.email,
-      action: 'share',
-      fileName: file.name,
-      details: `Created share link (expires in ${config.shareLinkExpiryMinutes} min)`,
+      userName: req.user.name,
+      action: 'SHARE',
+      fileName: fileDoc.name,
+      details: `Created ${SYSTEM_PARAMS.SHARE_LINK_EXPIRY_MINUTES}-min share link (v${fileDoc.currentVersionNumber})`,
+      usedBytesAfter: tenant?.usedBytes ?? 0,
     });
 
     const baseUrl = `${req.protocol}://${req.get('host')}`;
     return res.status(201).json({
       token,
-      url: `${baseUrl}/s/${token}`,
-      expiresAt: expiresAt.toISOString(),
-      expiryMinutes: config.shareLinkExpiryMinutes,
+      sharePath: `/s/${token}`,
+      shareUrl: `${baseUrl}/s/${token}`,
+      expiresAt,
+      expiresInMinutes: SYSTEM_PARAMS.SHARE_LINK_EXPIRY_MINUTES,
     });
   } catch (err) {
-    return next(err);
+    return res.status(500).json({ error: err.message || 'Failed to create share link' });
   }
 });
 
-// DELETE /api/files/:id - Delete file & free quota immediately
-router.delete('/:id', requireAuth, async (req, res, next) => {
+router.delete('/:id', requireAuth, async (req, res) => {
   try {
-    const { rows } = await db.query(
-      'SELECT id, name FROM files WHERE id = $1 AND tenant_id = $2',
-      [req.params.id, req.user.tenantId]
-    );
-    if (rows.length === 0) {
-      return res.status(404).json({ error: 'File not found in your tenant workspace.' });
+    const fileDoc = await FileModel.findOne({ _id: req.params.id, tenantId: req.user.tenantId });
+    if (!fileDoc) {
+      return res.status(404).json({ error: 'File not found in your tenant' });
     }
 
-    const file = rows[0];
-    await db.query('DELETE FROM files WHERE id = $1 AND tenant_id = $2', [file.id, req.user.tenantId]);
-    await db.cleanupOrphanBlobs(req.user.tenantId, storage);
+    const keysToCheck = fileDoc.versions.map((v) => v.storageKey);
+    const fileName = fileDoc.name;
 
-    const updatedUsedBytes = await db.recordUsageSnapshot(req.user.tenantId);
+    await ShareLink.deleteMany({ fileId: fileDoc._id });
+    await FileModel.deleteOne({ _id: fileDoc._id });
 
-    await db.logActivity({
+    for (const key of keysToCheck) {
+      const stillUsed = await isStorageKeyReferenced(req.user.tenantId, key);
+      if (!stillUsed) {
+        await deleteObject(key).catch(() => {});
+      }
+    }
+
+    const usedBytesAfter = await recomputeTenantUsedBytes(req.user.tenantId);
+
+    await logActivity({
       tenantId: req.user.tenantId,
       userId: req.user.id,
-      userEmail: req.user.email,
-      action: 'delete',
-      fileName: file.name,
-      details: 'Deleted file and all versions; freed unused storage immediately',
+      userName: req.user.name,
+      action: 'DELETE',
+      fileName,
+      details: 'Deleted file and freed storage quota',
+      usedBytesAfter,
     });
 
     return res.json({
-      message: `Deleted "${file.name}".`,
-      usedBytes: updatedUsedBytes,
-      remainingBytes: Math.max(0, config.quotaPerTenantBytes - updatedUsedBytes),
-      quotaBytes: config.quotaPerTenantBytes,
+      deleted: true,
+      usedBytes: usedBytesAfter,
+      remainingBytes: Math.max(0, SYSTEM_PARAMS.QUOTA_PER_TENANT_BYTES - usedBytesAfter),
     });
   } catch (err) {
-    return next(err);
+    return res.status(500).json({ error: err.message || 'Delete failed' });
   }
 });
 
-module.exports = router;
+export default router;

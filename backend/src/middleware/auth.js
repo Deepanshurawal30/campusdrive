@@ -1,48 +1,45 @@
-const jwt = require('jsonwebtoken');
-const config = require('../config');
+import jwt from 'jsonwebtoken';
+import { User } from '../models/User.js';
 
-function signToken(payload) {
-  return jwt.sign(payload, config.jwtSecret, { expiresIn: '24h' });
+export function signToken(user) {
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new Error('JWT_SECRET environment variable is required');
+  }
+  return jwt.sign(
+    {
+      userId: user._id.toString(),
+      tenantId: user.tenantId.toString(),
+      role: user.role,
+    },
+    secret,
+    { expiresIn: '24h' }
+  );
 }
 
-function requireAuth(req, res, next) {
-  const authHeader = req.headers.authorization || '';
-  const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : null;
-
-  if (!token) {
-    return res.status(401).json({ error: 'Authentication required. Missing Bearer token.' });
-  }
-
+export async function requireAuth(req, res, next) {
   try {
-    const decoded = jwt.verify(token, config.jwtSecret);
+    const authHeader = req.headers.authorization || '';
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : null;
+    if (!token) {
+      return res.status(401).json({ error: 'Authentication required' });
+    }
+
+    const payload = jwt.verify(token, process.env.JWT_SECRET);
+    const user = await User.findById(payload.userId).select('-passwordHash').lean();
+    if (!user) {
+      return res.status(401).json({ error: 'Invalid session' });
+    }
+
     req.user = {
-      id: decoded.userId,
-      tenantId: decoded.tenantId,
-      tenantName: decoded.tenantName,
-      role: decoded.role,
-      email: decoded.email,
-      name: decoded.name,
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      tenantId: user.tenantId.toString(),
+      role: user.role,
     };
-    return next();
-  } catch (err) {
-    return res.status(401).json({ error: 'Invalid or expired session token.' });
+    next();
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired token' });
   }
 }
-
-function requireSameTenantParam(paramName = 'id') {
-  return (req, res, next) => {
-    const requestedTenantId = req.params[paramName];
-    if (requestedTenantId !== req.user.tenantId) {
-      return res.status(403).json({
-        error: 'Tenant isolation violation: you cannot access another tenant\'s resources.',
-      });
-    }
-    return next();
-  };
-}
-
-module.exports = {
-  signToken,
-  requireAuth,
-  requireSameTenantParam,
-};
