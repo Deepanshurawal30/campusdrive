@@ -104,7 +104,7 @@ If all 800 CSE students use CampusDrive simultaneously:
 - **Backend `/health`:** https://campusdrive-three.vercel.app/health
 - **GitHub Repository:** https://github.com/Deepanshurawal30/campusdrive
 - **Architecture Diagram:** https://github.com/Deepanshurawal30/campusdrive/blob/main/docs/architecture.png
-- **Demo Video (2–3 min):** `<ADD_UNLISTED_YOUTUBE_OR_DRIVE_URL>`
+- **Demo Video (2–3 min):** https://drive.google.com/file/d/1CYUKYhGOv5eQpTZD6o4jfJ_oAAlv5MQ9/view?usp=drive_link
 
 ## 8. Declaration
 This work is my own individual work completed within the 48-hour hackathon window, and I can explain every part of the codebase.
