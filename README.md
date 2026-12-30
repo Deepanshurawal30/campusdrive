@@ -72,7 +72,7 @@ If all 800 students use CampusDrive simultaneously:
 ### Local Setup
 ```bash
 # 1. Clone the repository
-git clone https://github.com/YOUR_USERNAME/campusdrive.git
+git clone https://github.com/Deepanshurawal30/campusdrive.git
 cd campusdrive
 
 # 2. Copy environment variable template and fill in values locally (never commit .env)
@@ -129,7 +129,7 @@ Only variable names are committed; actual values live in platform dashboards:
 ## 7. Important Links
 - **Live Demo (Frontend):** `https://REPLACE_WITH_VERCEL_URL`
 - **Backend `/health`:** `https://REPLACE_WITH_RENDER_URL/health`
-- **GitHub Repository:** `https://github.com/REPLACE_WITH_USERNAME/campusdrive`
+- **GitHub Repository:** `https://github.com/Deepanshurawal30/campusdrive`
 - **Demo Video (2–3 min):** `https://REPLACE_WITH_YOUTUBE_OR_DRIVE_LINK`
 
 ---
