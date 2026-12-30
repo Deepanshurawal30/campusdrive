@@ -100,9 +100,10 @@ If all 800 CSE students use CampusDrive simultaneously:
 | `GET` | `/s/:token` | No | Download via share link (returns `410` after expiry) |
 
 ## 7. Important Links
-- **Live Frontend:** `<ADD_VERCEL_URL_AFTER_DEPLOY>`
-- **Backend `/health`:** `<ADD_RENDER_URL>/health`
-- **GitHub Repository:** `<ADD_PUBLIC_GITHUB_REPO_URL>`
+- **Live Demo (Frontend):** https://campusdrive-three.vercel.app/
+- **Backend `/health`:** https://campusdrive-three.vercel.app/health
+- **GitHub Repository:** https://github.com/Deepanshurawal30/campusdrive
+- **Architecture Diagram:** https://github.com/Deepanshurawal30/campusdrive/blob/main/docs/architecture.png
 - **Demo Video (2–3 min):** `<ADD_UNLISTED_YOUTUBE_OR_DRIVE_URL>`
 
 ## 8. Declaration
