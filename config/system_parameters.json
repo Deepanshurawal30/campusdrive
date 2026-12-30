@@ -1,0 +1,18 @@
+{
+  "problem": 3,
+  "project_name": "CampusDrive",
+  "student_name": "Deepanshu Rawal",
+  "roll_no": "2500320100422",
+  "section": "CSE 15",
+  "quota_per_tenant_mb": 15,
+  "quota_per_tenant_bytes": 15728640,
+  "share_link_expiry_minutes": 10,
+  "max_versions_kept": 3,
+  "allowed_extensions": [".pdf", ".png", ".jpg", ".jpeg", ".docx"],
+  "allowed_mime_types": [
+    "application/pdf",
+    "image/png",
+    "image/jpeg",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+  ]
+}

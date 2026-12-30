@@ -1,0 +1,144 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 680" font-family="Segoe UI, Inter, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#334155"/>
+    </marker>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0369a1"/>
+    </marker>
+    <filter id="shadow" x="-4%" y="-4%" width="108%" height="112%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1120" height="680" fill="#f8fafc"/>
+  <rect x="0" y="0" width="1120" height="76" fill="#0f172a"/>
+  <text x="36" y="34" fill="#ffffff" font-size="22" font-weight="700">CampusDrive — Multi-Tenant SaaS File Vault Architecture</text>
+  <text x="36" y="57" fill="#94a3b8" font-size="13">Cloud Hackathon 2026 (25VA302) · Problem 3 · Zero-Cost · Stateless PaaS + Cloud Object Storage</text>
+  <rect x="926" y="20" width="158" height="36" rx="18" fill="#0284c7"/>
+  <text x="1005" y="43" fill="#ffffff" font-size="12" font-weight="600" text-anchor="middle">100% Free Tier · No Card</text>
+
+  <!-- Stateless Boundary -->
+  <rect x="330" y="128" width="330" height="352" rx="14" fill="#eff6ff" stroke="#3b82f6" stroke-width="2" stroke-dasharray="7 5"/>
+  <text x="495" y="152" fill="#1d4ed8" font-size="12" font-weight="700" text-anchor="middle">STATELESS COMPUTE BOUNDARY (NO LOCAL DISK DATA)</text>
+
+  <!-- Users / Clients -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="190" width="190" height="106" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="36" y="190" width="190" height="30" rx="12" fill="#334155"/>
+    <rect x="36" y="208" width="190" height="12" fill="#334155"/>
+    <text x="131" y="210" fill="#ffffff" font-size="12" font-weight="700" text-anchor="middle">Users &amp; Evaluators</text>
+    <text x="131" y="242" fill="#0f172a" font-size="12" font-weight="600" text-anchor="middle">Browser (HTTPS)</text>
+    <text x="131" y="261" fill="#475569" font-size="11" text-anchor="middle">Owner · Member · Share Link</text>
+    <text x="131" y="279" fill="#64748b" font-size="10" text-anchor="middle">Multi-tenant clubs &amp; depts</text>
+  </g>
+
+  <!-- Frontend (Vercel) -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="346" width="190" height="134" rx="12" fill="#ffffff" stroke="#0f172a" stroke-width="1.5"/>
+    <rect x="36" y="346" width="190" height="30" rx="12" fill="#0f172a"/>
+    <rect x="36" y="364" width="190" height="12" fill="#0f172a"/>
+    <text x="131" y="366" fill="#ffffff" font-size="12" font-weight="700" text-anchor="middle">Frontend UI · Vercel</text>
+    <text x="131" y="396" fill="#0f172a" font-size="12" font-weight="600" text-anchor="middle">React (Vite SPA)</text>
+    <text x="131" y="415" fill="#475569" font-size="11" text-anchor="middle">Quota meter · File versions</text>
+    <text x="131" y="432" fill="#475569" font-size="11" text-anchor="middle">Share links · Activity log</text>
+    <text x="131" y="449" fill="#475569" font-size="11" text-anchor="middle">PDF/Image preview · Chart</text>
+    <rect x="74" y="458" width="114" height="16" rx="8" fill="#e2e8f0"/>
+    <text x="131" y="470" fill="#0f172a" font-size="9.5" font-weight="700" text-anchor="middle">PaaS · Free Hobby</text>
+  </g>
+
+  <!-- Backend API (Render) -->
+  <g filter="url(#shadow)">
+    <rect x="362" y="176" width="266" height="276" rx="12" fill="#ffffff" stroke="#0284c7" stroke-width="2"/>
+    <rect x="362" y="176" width="266" height="32" rx="12" fill="#0284c7"/>
+    <rect x="362" y="196" width="266" height="12" fill="#0284c7"/>
+    <text x="495" y="197" fill="#ffffff" font-size="12.5" font-weight="700" text-anchor="middle">REST API · Render Free Web Service</text>
+
+    <text x="495" y="229" fill="#0f172a" font-size="12.5" font-weight="700" text-anchor="middle">Node.js (Express) / FastAPI</text>
+    <text x="495" y="248" fill="#475569" font-size="11" text-anchor="middle">JWT Auth · Tenant Isolation Middleware</text>
+
+    <rect x="382" y="262" width="226" height="114" rx="8" fill="#f1f5f9" stroke="#cbd5e1"/>
+    <text x="394" y="280" fill="#0f172a" font-size="10.5" font-weight="700">Core Endpoints:</text>
+    <text x="394" y="297" fill="#334155" font-size="10.5" font-family="Consolas, monospace">GET  /health</text>
+    <text x="394" y="313" fill="#334155" font-size="10.5" font-family="Consolas, monospace">POST /api/files</text>
+    <text x="394" y="329" fill="#334155" font-size="10.5" font-family="Consolas, monospace">GET  /api/files</text>
+    <text x="394" y="345" fill="#334155" font-size="10.5" font-family="Consolas, monospace">POST /api/files/{id}/share</text>
+    <text x="394" y="361" fill="#334155" font-size="10.5" font-family="Consolas, monospace">GET  /s/{token}  ·  GET .../usage</text>
+
+    <rect x="382" y="388" width="226" height="32" rx="6" fill="#fef3c7" stroke="#f59e0b"/>
+    <text x="495" y="408" fill="#92400e" font-size="10" font-weight="700" text-anchor="middle">config/system_parameters.json · 15MB · 10m · 3v</text>
+
+    <rect x="427" y="428" width="136" height="18" rx="9" fill="#e0f2fe"/>
+    <text x="495" y="440" fill="#0369a1" font-size="9.5" font-weight="700" text-anchor="middle">PaaS · Render Free Tier</text>
+  </g>
+
+  <!-- Database (Supabase Postgres) -->
+  <g filter="url(#shadow)">
+    <rect x="756" y="130" width="320" height="162" rx="12" fill="#ffffff" stroke="#16a34a" stroke-width="1.8"/>
+    <rect x="756" y="130" width="320" height="32" rx="12" fill="#16a34a"/>
+    <rect x="756" y="150" width="320" height="12" fill="#16a34a"/>
+    <text x="916" y="151" fill="#ffffff" font-size="12.5" font-weight="700" text-anchor="middle">Database · Supabase Postgres</text>
+    <text x="776" y="182" fill="#0f172a" font-size="11.5" font-weight="600">Tables (tenant_id scoped):</text>
+    <text x="776" y="201" fill="#334155" font-size="11">• tenants (id, name, invite_code, quota_bytes)</text>
+    <text x="776" y="219" fill="#334155" font-size="11">• users (id, tenant_id, email, role, hash)</text>
+    <text x="776" y="237" fill="#334155" font-size="11">• files &amp; file_versions (hash, size, key)</text>
+    <text x="776" y="255" fill="#334155" font-size="11">• share_links (token, expires_at) · activity_logs</text>
+    <rect x="826" y="266" width="180" height="18" rx="9" fill="#dcfce7"/>
+    <text x="916" y="278" fill="#166534" font-size="9.5" font-weight="700" text-anchor="middle">PaaS / DBaaS · 500 MB Free</text>
+  </g>
+
+  <!-- Object Storage (Supabase Storage) -->
+  <g filter="url(#shadow)">
+    <rect x="756" y="318" width="320" height="162" rx="12" fill="#ffffff" stroke="#7c3aed" stroke-width="1.8"/>
+    <rect x="756" y="318" width="320" height="32" rx="12" fill="#7c3aed"/>
+    <rect x="756" y="338" width="320" height="12" fill="#7c3aed"/>
+    <text x="916" y="339" fill="#ffffff" font-size="12.5" font-weight="700" text-anchor="middle">Object Storage · Supabase Storage</text>
+    <text x="776" y="370" fill="#0f172a" font-size="11.5" font-weight="600">Private Bucket: campusdrive-files</text>
+    <text x="776" y="389" fill="#334155" font-size="11">• Key: {tenant_id}/{file_id}/v{n}_{name}</text>
+    <text x="776" y="407" fill="#334155" font-size="11">• Dedup: {tenant_id}/blobs/{sha256}</text>
+    <text x="776" y="425" fill="#334155" font-size="11">• Only PDF, PNG, JPG, DOCX accepted</text>
+    <text x="776" y="443" fill="#334155" font-size="11">• Persists across Render restarts</text>
+    <rect x="826" y="454" width="180" height="18" rx="9" fill="#ede9fe"/>
+    <text x="916" y="466" fill="#5b21b6" font-size="9.5" font-weight="700" text-anchor="middle">Cloud Storage · 1 GB Free</text>
+  </g>
+
+  <!-- Optional AI Bonus -->
+  <g filter="url(#shadow)">
+    <rect x="756" y="510" width="320" height="82" rx="12" fill="#ffffff" stroke="#d97706" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="916" y="534" fill="#b45309" font-size="11.5" font-weight="700" text-anchor="middle">Optional AI Bonus · Hugging Face Inference API</text>
+    <text x="916" y="555" fill="#475569" font-size="11" text-anchor="middle">Auto-tags &amp; short summary for uploaded PDFs</text>
+    <text x="916" y="575" fill="#92400e" font-size="10" font-weight="600" text-anchor="middle">Free Tier · No Credit Card</text>
+  </g>
+
+  <!-- Arrows -->
+  <line x1="131" y1="296" x2="131" y2="342" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="140" y="324" fill="#475569" font-size="10.5">HTTPS UI</text>
+
+  <path d="M 226 412 L 358 318" fill="none" stroke="#0369a1" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <text x="248" y="352" fill="#0369a1" font-size="10.5" font-weight="600">REST + JWT</text>
+  <text x="248" y="366" fill="#64748b" font-size="9.5">CORS restricted</text>
+
+  <path d="M 226 242 L 358 286" fill="none" stroke="#334155" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+  <text x="256" y="246" fill="#475569" font-size="9.5">GET /s/{token}</text>
+  <text x="256" y="258" fill="#475569" font-size="9.5">GET /health</text>
+
+  <line x1="628" y1="274" x2="752" y2="216" stroke="#16a34a" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="646" y="230" fill="#166534" font-size="10" font-weight="600">SQL (TLS)</text>
+
+  <line x1="628" y1="348" x2="752" y2="394" stroke="#7c3aed" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="642" y="392" fill="#5b21b6" font-size="10" font-weight="600">Upload / Signed URL</text>
+
+  <path d="M 555 452 L 555 552 L 752 552" fill="none" stroke="#d97706" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrow)"/>
+  <text x="568" y="544" fill="#b45309" font-size="10">PDF text (optional)</text>
+
+  <!-- Footer Legend -->
+  <rect x="36" y="520" width="624" height="72" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="56" y="544" fill="#0f172a" font-size="11.5" font-weight="700">Service Models &amp; Cloud Concepts Demonstrated:</text>
+  <text x="56" y="564" fill="#475569" font-size="10.5">• Overall App = SaaS (multi-tenant)   • Vercel &amp; Render = PaaS (stateless)   • Supabase Postgres = Managed DB (PaaS)</text>
+  <text x="56" y="581" fill="#475569" font-size="10.5">• Supabase Storage = Cloud Object Storage (never server disk)   • Quotas &amp; logs = Measured Service &amp; Resource Pooling</text>
+
+  <!-- Bottom note -->
+  <text x="36" y="636" fill="#64748b" font-size="11">All secrets stored in platform environment variables only (Vercel &amp; Render). Repo contains .env.example with names only.</text>
+  <text x="1084" y="636" fill="#64748b" font-size="11" text-anchor="end">Deployment Model: Public Cloud · Multi-Tenant SaaS</text>
+</svg>
